@@ -1,37 +1,152 @@
 # webhooks-job-scheduler
 
-webhooks job scheduler implementation
+A Python 3.11+ webhook delivery scheduler: register HTTP webhook jobs on a
+cron expression, an interval, or a one-off time, and it delivers them with
+retries, exponential backoff, HMAC-SHA256 signing, and durable JSON
+persistence — no broker or database server required.
 
 ## Features
 
-- Production-ready Python 3.11+ code with full type hints
-- Retry/backoff, structured logging, and config layering (file + env)
-- Test suite wired up with pytest
-- Built by Retsumdk
+- **Flexible scheduling** — 5-field cron (with lists, ranges, steps, and
+  `jan`/`mon` aliases, evaluated in UTC, including the standard
+  day-of-month/day-of-week OR rule), interval shorthand (`30s`, `5m`, `2h`,
+  `1d`, plain seconds), or a one-off ISO timestamp.
+- **Resilient delivery** — retries on connection errors, timeouts, and
+  retryable statuses (408, 425, 429, 500, 502, 503, 504); other 4xx responses
+  are terminal. `Retry-After` headers (delta-seconds or HTTP-date) override
+  the backoff delay when present.
+- **Exponential backoff with jitter** — configurable base, factor, cap, and
+  jitter fraction per sender.
+- **HMAC signing** — when a secret is configured (or set via
+  `WEBHOOK_SCHEDULER_SECRET`), every delivery carries an
+  `X-Webhook-Signature-256: sha256=<hex>` header over the exact request body,
+  plus `verify_signature()` for receiving-side verification.
+- **Idempotency keys** — a fresh `Idempotency-Key` UUID is sent on every
+  attempt and recorded with the attempt.
+- **Durable store** — jobs and their attempt history persist to a JSON file
+  with atomic writes (temp file + rename), so the schedule survives restarts.
+- **Engine + CLI** — a polling scheduler loop (optionally multi-worker via
+  `ThreadPoolExecutor`) with a full command-line interface.
 
 ## Installation
 
 ```bash
 git clone https://github.com/Retsumdk/webhooks-job-scheduler.git
 cd webhooks-job-scheduler
-python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements-dev.txt
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
 ```
 
 ## Usage
 
+### Command line
+
 ```bash
-python3 src/index.py --help
+# Schedule a daily 09:00 UTC POST and persist it to ./webhooks_schedule.json
+python3 -m webhooks_scheduler --db ./webhooks_schedule.json schedule \
+    https://example.com/hooks/daily "0 9 * * *" \
+    --name daily-report --payload '{"event": "daily_report"}'
+
+# Every 5 minutes
+python3 -m webhooks_scheduler schedule https://example.com/ping "5m"
+
+# One-off job at a fixed time
+python3 -m webhooks_scheduler schedule https://example.com/once "2027-01-01T00:00:00Z"
+
+python3 -m webhooks_scheduler list
+python3 -m webhooks_scheduler show <job_id>
+python3 -m webhooks_scheduler run-now <job_id>   # fire immediately
+python3 -m webhooks_scheduler run-due           # fire every due job once
+python3 -m webhooks_scheduler stats
+python3 -m webhooks_scheduler delete <job_id>
+python3 -m webhooks_scheduler serve --poll-interval 30   # long-running loop
 ```
+
+> Run the CLI with the package on `PYTHONPATH=src` (or install the project
+> with `pip install .`).
+
+### Python API
+
+```python
+from webhooks_scheduler import JobStore, SchedulerEngine
+
+store = JobStore("./webhooks_schedule.json")
+engine = SchedulerEngine(store)  # secret/backoff come from config
+
+email_job = engine.schedule(
+    "https://example.com/hooks/daily",
+    "0 9 * * *",
+    name="daily-report",
+    payload={"event": "daily_report"},
+    retries=3,
+    timeout=10.0,
+)
+
+engine.run_due_jobs()          # fire everything currently due, once each
+engine.run_job_now(email_job.id)
+engine.disable_job(email_job.id)
+engine.stats()                 # {"jobs": ..., "enabled": ..., "total_runs": ...}
+
+engine.start()                 # background polling loop
+# ...
+engine.stop()
+```
+
+Inject a transport or a no-op sleep in tests (see the `Sender` constructor);
+`SchedulerEngine` also accepts a custom `Sender` instance.
+
+## Configuration
+
+Programmatic defaults, a YAML/JSON file, and environment variables
+(`WEBHOOK_SCHEDULER_*`, e.g. `WEBHOOK_SCHEDULER_DB_PATH`,
+`WEBHOOK_SCHEDULER_POLL_INTERVAL`, `WEBHOOK_SCHEDULER_SECRET`):
+
+| Key                      | Default                  | Meaning                                   |
+|--------------------------|--------------------------|-------------------------------------------|
+| `db_path`                | `./webhooks_schedule.json` | Job store JSON file                       |
+| `poll_interval`          | `5.0`                    | Seconds between scheduler polls           |
+| `max_workers`            | `1`                      | Parallel delivery workers                 |
+| `default_timeout`        | `10.0`                   | Per-request timeout (seconds)             |
+| `default_max_attempts`   | `4`                      | 1 initial attempt + 3 retries             |
+| `log_level`              | `INFO`                   | Logging level                             |
+| `secret`                 | `None`                   | HMAC signing secret for deliveries        |
+| `default_backoff_base`   | `1.0`                    | Backoff base delay (seconds)              |
+| `default_backoff_factor` | `2.0`                    | Backoff multiplier per attempt            |
+| `default_backoff_max`    | `60.0`                   | Backoff delay cap (seconds)               |
+| `default_backoff_jitter` | `0.1`                    | Randomised extra delay fraction (0..1)    |
+
+## Architecture
+
+```
+src/webhooks_scheduler/
+├── __init__.py      # public API re-exports
+├── models.py        # Schedule (cron/interval/once), Job, Attempt
+├── cron.py          # 5-field cron parser and next-fire computation (UTC)
+├── sender.py        # HTTP delivery: retry policy, Retry-After, HMAC signing
+├── backoff.py       # exponential backoff with cap and jitter
+├── engine.py        # polling loop, job management, execution summaries
+├── store.py         # thread-safe JSON store with atomic writes
+├── config.py        # config from code, YAML/JSON file, or environment
+├── config_validation.py
+├── errors.py        # typed exceptions
+└── cli.py           # argparse CLI (schedule/list/show/delete/run-now/...)
+```
+
+Delivery flow: the engine polls the store, picks enabled due jobs, and hands
+each to the sender. The sender builds one request (signed body, idempotency
+key), performs attempts with backoff until success or terminal failure, and
+returns a `DeliveryResult` carrying every attempt. The engine records the
+attempts on the job, advances its schedule (`schedule.next_after(now)`), and
+persists the job atomically.
 
 ## Development
 
 ```bash
-pytest -q
+pip install -r requirements-dev.txt   # pytest, pytest-cov, ruff, mypy
+python3 -m pytest -q                  # 25 tests
+python3 -m py_compile src/webhooks_scheduler/*.py
 ```
-
-## Configuration
-
-Create `config.yaml` (or `config.json`) for custom settings, or set environment variables (`BASE_URL`, `TIMEOUT`, `RETRIES`) that override the file.
 
 ## License
 
