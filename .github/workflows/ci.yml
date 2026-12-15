@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,yaml]"
+
+      - name: Lint
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+
+      - name: Type-check
+        run: mypy src
+
+      - name: Test
+        run: pytest -q --cov=webhooks_scheduler --cov-report=term-missing
+
+      - name: Entry points
+        run: |
+          python -m webhooks_scheduler --help > /dev/null
+          webhooks-scheduler --help > /dev/null
+
+      - name: End-to-end smoke (real HTTP receiver, signed delivery)
+        run: python scripts/smoke.py

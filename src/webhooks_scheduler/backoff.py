@@ -47,7 +47,12 @@ class BackoffPolicy:
         return delay
 
 
-def exponential_policy(base: float = 1.0, factor: float = 2.0, max_seconds: float = 300.0, jitter: float = 0.0) -> BackoffPolicy:
+def exponential_policy(
+    base: float = 1.0,
+    factor: float = 2.0,
+    max_seconds: float = 300.0,
+    jitter: float = 0.0,
+) -> BackoffPolicy:
     return BackoffPolicy(base_seconds=base, factor=factor, max_seconds=max_seconds, jitter=jitter)
 
 

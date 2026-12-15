@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +32,7 @@ class SchedulerConfig:
     default_backoff_jitter: float = 0.1
 
     @classmethod
-    def defaults(cls, **overrides: Any) -> "SchedulerConfig":
+    def defaults(cls, **overrides: Any) -> SchedulerConfig:
         cfg = cls()
         for key, value in overrides.items():
             if not hasattr(cfg, key):
@@ -41,7 +41,7 @@ class SchedulerConfig:
         return validate_config(cfg)
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "SchedulerConfig":
+    def from_file(cls, path: str | Path) -> SchedulerConfig:
         p = Path(path)
         if not p.exists():
             raise ConfigError(f"config file not found: {p}")
@@ -61,7 +61,7 @@ class SchedulerConfig:
         return cls._from_mapping(data)
 
     @classmethod
-    def _from_mapping(cls, data: dict[str, Any]) -> "SchedulerConfig":
+    def _from_mapping(cls, data: dict[str, Any]) -> SchedulerConfig:
         cfg = cls()
         for key, value in data.items():
             if not hasattr(cfg, key):
@@ -69,9 +69,8 @@ class SchedulerConfig:
             setattr(cfg, key, value)
         return validate_config(cfg)
 
-    def apply_env(self) -> "SchedulerConfig":
+    def apply_env(self) -> SchedulerConfig:
         prefix = "WEBHOOK_SCHEDULER_"
-        bool_fields = set()
         for name in self.__dataclass_fields__:
             env_name = prefix + name.upper()
             if env_name not in os.environ:
@@ -90,9 +89,7 @@ class SchedulerConfig:
                     setattr(self, name, float(raw))
                 except ValueError as exc:
                     raise ConfigError(f"{env_name} must be a number, got {raw!r}") from exc
-            elif isinstance(current, str):
-                setattr(self, name, raw)
-            elif current is None:
+            elif isinstance(current, str) or current is None:
                 setattr(self, name, raw)
         return validate_config(self)
 

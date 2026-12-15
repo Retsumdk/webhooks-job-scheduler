@@ -9,14 +9,30 @@ either matches (standard Vixie cron behaviour).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 _MONTH_ALIASES = {
-    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "aug": 8,
+    "sep": 9,
+    "oct": 10,
+    "nov": 11,
+    "dec": 12,
 }
 _DOW_ALIASES = {
-    "sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6,
+    "sun": 0,
+    "mon": 1,
+    "tue": 2,
+    "wed": 3,
+    "thu": 4,
+    "fri": 5,
+    "sat": 6,
 }
 _SEARCH_STEPS = 400_000
 
@@ -31,7 +47,9 @@ def _value(token: str, aliases: dict[str, int] | None) -> int:
         raise ValueError(f"invalid cron value: {token!r}") from exc
 
 
-def _parse_field(spec: str, lo: int, hi: int, aliases: dict[str, int] | None = None) -> tuple[set[int], bool]:
+def _parse_field(
+    spec: str, lo: int, hi: int, aliases: dict[str, int] | None = None
+) -> tuple[set[int], bool]:
     spec = spec.strip()
     if not spec:
         raise ValueError("empty cron field")
@@ -68,8 +86,14 @@ class CronExpr:
     """A parsed cron expression in UTC."""
 
     __slots__ = (
-        "expression", "minutes", "hours", "days_of_month", "months",
-        "days_of_week", "_dom_restricted", "_dow_restricted",
+        "_dom_restricted",
+        "_dow_restricted",
+        "days_of_month",
+        "days_of_week",
+        "expression",
+        "hours",
+        "minutes",
+        "months",
     )
 
     def __init__(
@@ -93,7 +117,7 @@ class CronExpr:
         self._dow_restricted = dow_restricted
 
     @classmethod
-    def parse(cls, expression: str) -> "CronExpr":
+    def parse(cls, expression: str) -> CronExpr:
         fields = expression.strip().split()
         if len(fields) != 5:
             raise ValueError(
@@ -133,7 +157,7 @@ class CronExpr:
 
     def next_after(self, after: datetime) -> datetime:
         """First matching minute strictly after `after` (UTC)."""
-        dt = after.astimezone(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=1)
+        dt = after.astimezone(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1)
         for _ in range(_SEARCH_STEPS):
             if dt.month not in self.months:
                 if dt.month == 12:

@@ -6,13 +6,11 @@ import argparse
 import json
 import logging
 import sys
-from pathlib import Path
 
 from .config import SchedulerConfig
+from .config_validation import validate_config
 from .engine import SchedulerEngine
 from .errors import SchedulerError
-from .models import IntervalSchedule, parse_schedule
-from .sender import Sender
 from .store import JobStore
 
 logger = logging.getLogger("webhooks_scheduler")
@@ -22,15 +20,23 @@ def _json_out(obj: object) -> None:
     print(json.dumps(obj, indent=2, default=str))
 
 
-def _build_engine(db_path: str) -> SchedulerEngine:
-    config = SchedulerConfig(db_path=db_path)
-    store = JobStore(db_path)
-    sender = Sender(secret=config.secret)
-    return SchedulerEngine(store, sender=sender, config=config)
+def _build_engine(db_path: str | None, config_path: str | None = None) -> SchedulerEngine:
+    """Build an engine from defaults, an optional config file, env vars, then --db.
+
+    Precedence is deliberate: file < environment < command line, so a flag always
+    wins over a value baked into a config file or exported by a shell.
+    """
+    config = SchedulerConfig.from_file(config_path) if config_path else SchedulerConfig()
+    config.apply_env()
+    if db_path:
+        config.db_path = db_path
+    validate_config(config)
+    store = JobStore(config.db_path)
+    return SchedulerEngine(store, config=config)
 
 
 def cmd_schedule(args: argparse.Namespace) -> int:
-    engine = _build_engine(args.db)
+    engine = _build_engine(args.db, getattr(args, "config", None))
     if args.payload:
         try:
             payload = json.loads(args.payload)
@@ -57,13 +63,13 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    engine = _build_engine(args.db)
+    engine = _build_engine(args.db, getattr(args, "config", None))
     _json_out([job.to_dict() for job in engine.list_jobs()])
     return 0
 
 
 def cmd_show(args: argparse.Namespace) -> int:
-    engine = _build_engine(args.db)
+    engine = _build_engine(args.db, getattr(args, "config", None))
     job = engine.get_job(args.job_id)
     if job is None:
         print(f"job not found: {args.job_id}", file=sys.stderr)
@@ -73,14 +79,14 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_delete(args: argparse.Namespace) -> int:
-    engine = _build_engine(args.db)
+    engine = _build_engine(args.db, getattr(args, "config", None))
     removed = engine.remove_job(args.job_id)
     _json_out({"deleted": removed, "job_id": args.job_id})
     return 0 if removed else 1
 
 
 def cmd_run_now(args: argparse.Namespace) -> int:
-    engine = _build_engine(args.db)
+    engine = _build_engine(args.db, getattr(args, "config", None))
     summary = engine.run_job_now(args.job_id)
     if summary is None:
         print(f"job not found: {args.job_id}", file=sys.stderr)
@@ -90,13 +96,13 @@ def cmd_run_now(args: argparse.Namespace) -> int:
 
 
 def cmd_run_due(args: argparse.Namespace) -> int:
-    engine = _build_engine(args.db)
+    engine = _build_engine(args.db, getattr(args, "config", None))
     _json_out(engine.run_due_jobs())
     return 0
 
 
 def cmd_stats(args: argparse.Namespace) -> int:
-    engine = _build_engine(args.db)
+    engine = _build_engine(args.db, getattr(args, "config", None))
     _json_out(engine.stats())
     return 0
 
@@ -120,7 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="webhooks-scheduler",
         description="Schedule webhook deliveries (cron, interval or one-off) with retries.",
     )
-    parser.add_argument("--db", default="./webhooks_schedule.json", help="Path to the job store JSON file")
+    parser.add_argument("--db", default=None, help="Path to the job store JSON file")
+    parser.add_argument("--config", default=None, help="YAML or JSON config file")
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose logging")
     sub = parser.add_subparsers(dest="command")
 
@@ -131,7 +138,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--method", default="POST", help="HTTP method (default POST)")
     p.add_argument("--payload", default="", help="JSON payload string")
     p.add_argument("--header", action="append", help="Header 'Key: Value' (repeatable)")
-    p.add_argument("--retries", type=int, default=None, help="Retry attempts after the first failure")
+    p.add_argument(
+        "--retries", type=int, default=None, help="Retry attempts after the first failure"
+    )
     p.add_argument("--timeout", type=float, default=None, help="Per-request timeout in seconds")
     p.set_defaults(func=cmd_schedule)
 

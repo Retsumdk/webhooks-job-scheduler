@@ -45,7 +45,7 @@ class JobStore:
         for item in jobs_data or []:
             try:
                 job = Job.from_dict(item)
-            except Exception as exc:
+            except (KeyError, TypeError, ValueError, SchedulerError) as exc:
                 logger.warning("skipping invalid stored job %r: %s", item.get("id"), exc)
                 continue
             self._jobs[job.id] = job

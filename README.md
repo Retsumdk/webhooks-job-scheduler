@@ -1,5 +1,9 @@
 # webhooks-job-scheduler
 
+[![CI](https://github.com/Retsumdk/webhooks-job-scheduler/actions/workflows/ci.yml/badge.svg)](https://github.com/Retsumdk/webhooks-job-scheduler/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 A Python 3.11+ webhook delivery scheduler: register HTTP webhook jobs on a
 cron expression, an interval, or a one-off time, and it delivers them with
 retries, exponential backoff, HMAC-SHA256 signing, and durable JSON
@@ -35,7 +39,22 @@ git clone https://github.com/Retsumdk/webhooks-job-scheduler.git
 cd webhooks-job-scheduler
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -e ".[dev]"     # editable install: library, `webhooks-scheduler` command, test tools
+```
+
+The package needs Python 3.11+ and one runtime dependency (`requests`); YAML
+config files additionally need the `yaml` extra (`pip install -e ".[yaml]"`).
+Installing gives you both entry points — the `webhooks-scheduler` console
+script and `python3 -m webhooks_scheduler` — either of which prints the same
+help:
+
+```console
+$ webhooks-scheduler --help
+usage: webhooks-scheduler [-h] [--db DB] [--config PATH] [-v]
+                          {schedule,list,show,delete,run-now,run-due,stats,serve}
+                          ...
+
+Schedule webhook deliveries (cron, interval or one-off) with retries.
 ```
 
 ## Usage
@@ -63,8 +82,11 @@ python3 -m webhooks_scheduler delete <job_id>
 python3 -m webhooks_scheduler serve --poll-interval 30   # long-running loop
 ```
 
-> Run the CLI with the package on `PYTHONPATH=src` (or install the project
-> with `pip install .`).
+> Working from a checkout without installing? Put the source on the path:
+> `PYTHONPATH=src python3 -m webhooks_scheduler ...`.
+
+Every command also accepts `--db <path>` to choose the job store (default
+`./webhooks_schedule.json`) and `--config <file>` to load YAML/JSON settings.
 
 ### Python API
 
@@ -100,7 +122,21 @@ Inject a transport or a no-op sleep in tests (see the `Sender` constructor);
 
 Programmatic defaults, a YAML/JSON file, and environment variables
 (`WEBHOOK_SCHEDULER_*`, e.g. `WEBHOOK_SCHEDULER_DB_PATH`,
-`WEBHOOK_SCHEDULER_POLL_INTERVAL`, `WEBHOOK_SCHEDULER_SECRET`):
+`WEBHOOK_SCHEDULER_POLL_INTERVAL`, `WEBHOOK_SCHEDULER_SECRET`). Precedence is
+file < environment < command line, so a flag always wins:
+
+```yaml
+# scheduler.yaml  — pass it with: webhooks-scheduler --config scheduler.yaml stats
+db_path: ./webhooks_schedule.json
+poll_interval: 15
+max_workers: 2
+default_max_attempts: 5
+default_backoff_base: 2.0
+default_backoff_factor: 3.0
+default_backoff_max: 120
+```
+
+Keys:
 
 | Key                      | Default                  | Meaning                                   |
 |--------------------------|--------------------------|-------------------------------------------|
@@ -127,6 +163,7 @@ src/webhooks_scheduler/
 ├── backoff.py       # exponential backoff with cap and jitter
 ├── engine.py        # polling loop, job management, execution summaries
 ├── store.py         # thread-safe JSON store with atomic writes
+├── __main__.py      # `python -m webhooks_scheduler`
 ├── config.py        # config from code, YAML/JSON file, or environment
 ├── config_validation.py
 ├── errors.py        # typed exceptions
@@ -143,10 +180,20 @@ persists the job atomically.
 ## Development
 
 ```bash
-pip install -r requirements-dev.txt   # pytest, pytest-cov, ruff, mypy
-python3 -m pytest -q                  # 25 tests
-python3 -m py_compile src/webhooks_scheduler/*.py
+pip install -e ".[dev]"
+ruff format --check src tests         # formatting
+ruff check src tests                  # lint
+mypy src                              # static types
+python3 -m pytest -q                  # 28 tests, including a real HTTP receiver
+python3 scripts/smoke.py              # end-to-end: CLI schedules, serves, delivers
 ```
+
+`tests/test_e2e_delivery.py` is not a mock: a `ThreadingHTTPServer` on loopback
+plays the receiver, the package's own `RequestsTransport` sends the POST, and the
+receiver verifies the `X-Webhook-Signature-256` header with the package's own
+`verify_signature()`. `scripts/smoke.py` does the same through the CLI and the
+`sender` path only, so CI proves the shipped entry point works, not just the
+library.
 
 ## License
 

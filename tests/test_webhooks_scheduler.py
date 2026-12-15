@@ -4,28 +4,28 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from webhooks_scheduler import (  # noqa: E402
-    Attempt,
+from webhooks_scheduler import (
+    ConfigError,
     Job,
     JobStore,
+    JobValidationError,
     SchedulerConfig,
     SchedulerEngine,
     parse_schedule,
     sign_body,
     verify_signature,
 )
-from webhooks_scheduler.backoff import BackoffPolicy  # noqa: E402
-from webhooks_scheduler.cron import CronExpr  # noqa: E402
-from webhooks_scheduler.models import CronSchedule, IntervalSchedule, OnceSchedule  # noqa: E402
-from webhooks_scheduler.sender import Response, Sender  # noqa: E402
-
+from webhooks_scheduler.backoff import BackoffPolicy
+from webhooks_scheduler.cron import CronExpr
+from webhooks_scheduler.models import CronSchedule, IntervalSchedule, OnceSchedule
+from webhooks_scheduler.sender import Response, Sender
 
 # ---------------------------------------------------------------------------
 # cron
@@ -34,28 +34,28 @@ from webhooks_scheduler.sender import Response, Sender  # noqa: E402
 
 def test_cron_next_minute():
     cron = CronExpr.parse("* * * * *")
-    after = datetime(2026, 1, 1, 12, 0, 30, tzinfo=timezone.utc)
+    after = datetime(2026, 1, 1, 12, 0, 30, tzinfo=UTC)
     nxt = cron.next_after(after)
-    assert nxt == datetime(2026, 1, 1, 12, 1, tzinfo=timezone.utc)
+    assert nxt == datetime(2026, 1, 1, 12, 1, tzinfo=UTC)
 
 
 def test_cron_daily_at_nine():
     cron = CronExpr.parse("0 9 * * *")
-    after = datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc)
-    assert cron.next_after(after) == datetime(2026, 1, 2, 9, 0, tzinfo=timezone.utc)
+    after = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+    assert cron.next_after(after) == datetime(2026, 1, 2, 9, 0, tzinfo=UTC)
 
 
 def test_cron_weekday_range():
     # Mondays at midnight: 2026-01-05 is a Monday, 2026-01-01 is a Thursday.
     cron = CronExpr.parse("0 0 * * 1")
-    after = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)  # Thursday
-    assert cron.next_after(after) == datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc)
+    after = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)  # Thursday
+    assert cron.next_after(after) == datetime(2026, 1, 5, 0, 0, tzinfo=UTC)
 
 
 def test_cron_step():
     cron = CronExpr.parse("*/15 * * * *")
-    after = datetime(2026, 1, 1, 12, 7, tzinfo=timezone.utc)
-    assert cron.next_after(after) == datetime(2026, 1, 1, 12, 15, tzinfo=timezone.utc)
+    after = datetime(2026, 1, 1, 12, 7, tzinfo=UTC)
+    assert cron.next_after(after) == datetime(2026, 1, 1, 12, 15, tzinfo=UTC)
 
 
 def test_cron_invalid():
@@ -68,8 +68,8 @@ def test_cron_invalid():
 def test_cron_dom_and_dow_both_restricted_or_logic():
     # 1st of month OR Monday. From Wed 2026-01-07, next is Mon 2026-01-12.
     cron = CronExpr.parse("0 0 1 * 1")
-    after = datetime(2026, 1, 7, 0, 0, tzinfo=timezone.utc)  # Wednesday
-    assert cron.next_after(after) == datetime(2026, 1, 12, 0, 0, tzinfo=timezone.utc)
+    after = datetime(2026, 1, 7, 0, 0, tzinfo=UTC)  # Wednesday
+    assert cron.next_after(after) == datetime(2026, 1, 12, 0, 0, tzinfo=UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -86,13 +86,13 @@ def test_interval_shorthand():
 
 def test_parse_cron_and_once():
     assert isinstance(parse_schedule("0 9 * * *"), CronSchedule)
-    at = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    at = datetime(2030, 1, 1, tzinfo=UTC)
     assert parse_schedule("2030-01-01T00:00:00+00:00") == OnceSchedule(at)
 
 
 def test_once_schedule_expires():
-    at = datetime(2020, 1, 1, tzinfo=timezone.utc)
-    assert OnceSchedule(at).next_after(datetime(2020, 1, 2, tzinfo=timezone.utc)) is None
+    at = datetime(2020, 1, 1, tzinfo=UTC)
+    assert OnceSchedule(at).next_after(datetime(2020, 1, 2, tzinfo=UTC)) is None
 
 
 # ---------------------------------------------------------------------------
@@ -101,9 +101,9 @@ def test_once_schedule_expires():
 
 
 def test_job_validation():
-    with pytest.raises(Exception):
+    with pytest.raises(JobValidationError):
         Job(url="", schedule=IntervalSchedule(60))
-    with pytest.raises(Exception):
+    with pytest.raises(JobValidationError):
         Job(url="https://x.example", schedule=IntervalSchedule(60), method="TELEPORT")
 
 
@@ -124,11 +124,11 @@ def test_job_roundtrip():
 
 def test_job_is_due():
     job = Job(url="https://example.com", schedule=IntervalSchedule(60))
-    job.next_run_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    job.next_run_at = datetime.now(UTC) - timedelta(minutes=1)
     assert job.is_due()
-    job.next_run_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    job.next_run_at = datetime.now(UTC) + timedelta(hours=1)
     assert not job.is_due()
-    job.next_run_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    job.next_run_at = datetime.now(UTC) - timedelta(minutes=1)
     job.enabled = False
     assert not job.is_due()
 
@@ -196,10 +196,12 @@ def test_sender_success_first_try():
 
 
 def test_sender_retries_then_succeeds():
-    transport = FakeTransport([
-        Response(status_code=503, text="busy"),
-        Response(status_code=200, text="ok"),
-    ])
+    transport = FakeTransport(
+        [
+            Response(status_code=503, text="busy"),
+            Response(status_code=200, text="ok"),
+        ]
+    )
     sender = Sender(transport=transport, sleep=lambda s: None)
     job = Job(url="https://example.com/h", schedule=IntervalSchedule(60), retries=2)
     result = sender.deliver(job)
@@ -241,7 +243,7 @@ def test_engine_schedule_and_run_due(tmp_path):
     engine = SchedulerEngine(store, sender=sender)
     job = engine.schedule("https://example.com/h", "30s", name="fast")
     # make it due now
-    job.next_run_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    job.next_run_at = datetime.now(UTC) - timedelta(seconds=1)
     store.update_job(job)
     summaries = engine.run_due_jobs()
     assert len(summaries) == 1
@@ -290,9 +292,17 @@ def test_config_defaults_and_env(tmp_path, monkeypatch):
 
 
 def test_config_invalid(tmp_path):
-    with pytest.raises(Exception):
-        SchedulerConfig(db_path=str(tmp_path / "x.json"), poll_interval=0).apply_env = None
-        SchedulerConfig.defaults(poll_interval=-1)
+    store = str(tmp_path / "x.json")
+    with pytest.raises(ConfigError, match="poll_interval"):
+        SchedulerConfig.defaults(db_path=store, poll_interval=0)
+    with pytest.raises(ConfigError, match="max_workers"):
+        SchedulerConfig.defaults(db_path=store, max_workers=0)
+    with pytest.raises(ConfigError, match="default_timeout"):
+        SchedulerConfig.defaults(db_path=store, default_timeout=-1.0)
+    with pytest.raises(ConfigError, match="default_max_attempts"):
+        SchedulerConfig(db_path=store, default_max_attempts=0).apply_env()
+    with pytest.raises(ConfigError, match="unknown config key"):
+        SchedulerConfig.defaults(db_path=store, nonsense=1)
 
 
 # ---------------------------------------------------------------------------

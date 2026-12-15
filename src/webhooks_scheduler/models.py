@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .cron import CronExpr
@@ -13,29 +13,29 @@ from .errors import JobValidationError
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _to_iso(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).isoformat()
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat()
 
 
 def _from_iso(value: Any) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        return datetime.fromtimestamp(float(value), tz=UTC)
     text = str(value).strip()
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     dt = datetime.fromisoformat(text)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +71,7 @@ class CronSchedule(Schedule):
         return {"kind": "cron", "expression": self.expression}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "CronSchedule":
+    def from_dict(cls, data: dict[str, Any]) -> CronSchedule:
         return cls(str(data.get("expression", "")))
 
 
@@ -92,7 +92,7 @@ class IntervalSchedule(Schedule):
         return {"kind": "interval", "interval_seconds": self.interval_seconds}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "IntervalSchedule":
+    def from_dict(cls, data: dict[str, Any]) -> IntervalSchedule:
         return cls(float(data.get("interval_seconds", 60.0)))
 
 
@@ -109,7 +109,7 @@ class OnceSchedule(Schedule):
         return {"kind": "once", "at": _to_iso(self.at)}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "OnceSchedule":
+    def from_dict(cls, data: dict[str, Any]) -> OnceSchedule:
         at = _from_iso(data.get("at"))
         if at is None:
             raise JobValidationError("once schedule requires an 'at' timestamp")
@@ -168,7 +168,7 @@ class Attempt:
     response_body: str | None = None
     error: str | None = None
     duration_ms: float | None = None
-    idempotency_key: str | None = None
+    idempotency_key: str = ""
 
     def finish(
         self,
@@ -200,7 +200,7 @@ class Attempt:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Attempt":
+    def from_dict(cls, data: dict[str, Any]) -> Attempt:
         return cls(
             number=int(data.get("number", 1)),
             started_at=_from_iso(data.get("started_at")) or utcnow(),
@@ -210,7 +210,7 @@ class Attempt:
             response_body=data.get("response_body"),
             error=data.get("error"),
             duration_ms=data.get("duration_ms"),
-            idempotency_key=data.get("idempotency_key"),
+            idempotency_key=data.get("idempotency_key") or "",
         )
 
 
@@ -283,9 +283,7 @@ class Job:
         self.last_status = "success" if attempt.success else "failed"
         self.last_error = attempt.error
         if not attempt.success and attempt.status_code is not None:
-            self.last_error = (
-                attempt.error or f"HTTP {attempt.status_code}"
-            )
+            self.last_error = attempt.error or f"HTTP {attempt.status_code}"
         self.attempts.append(attempt)
         self.advance(stamp)
         self.touch()
@@ -316,7 +314,7 @@ class Job:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Job":
+    def from_dict(cls, data: dict[str, Any]) -> Job:
         url = data.get("url") or data.get("endpoint") or ""
         job = cls(
             url=str(url),

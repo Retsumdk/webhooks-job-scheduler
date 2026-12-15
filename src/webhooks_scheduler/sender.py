@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, Callable, Protocol
+from typing import Protocol
 
 import requests
 
@@ -39,7 +39,7 @@ class Response:
     text: str = ""
 
     @classmethod
-    def from_requests(cls, resp: requests.Response) -> "Response":
+    def from_requests(cls, resp: requests.Response) -> Response:
         return cls(status_code=resp.status_code, headers=dict(resp.headers), text=resp.text)
 
 
@@ -54,8 +54,7 @@ class Transport(Protocol):
         headers: dict[str, str],
         data: bytes,
         timeout: float,
-    ) -> Response:
-        ...
+    ) -> Response: ...
 
 
 class RequestsTransport:
@@ -106,7 +105,7 @@ def parse_retry_after(value: str | None, now: datetime | None = None) -> float |
         if dt is None:
             return None
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         base = now or utcnow()
         return max(0.0, (dt - base).total_seconds())
     return max(0.0, seconds)
@@ -191,7 +190,9 @@ class Sender:
             attempts.append(attempt)
 
             if success:
-                return DeliveryResult(success=True, attempts=tuple(attempts), status_code=resp.status_code)
+                return DeliveryResult(
+                    success=True, attempts=tuple(attempts), status_code=resp.status_code
+                )
             last_error = err
             if resp.status_code not in _RETRYABLE_STATUSES:
                 logger.warning(
@@ -215,6 +216,7 @@ class Sender:
     # backwards-compatible alias
     def send(self, job: Job) -> DeliveryResult:
         return self.deliver(job)
+
 
 # Backwards-compatible alias: the default requests-backed sender.
 HttpSender = Sender

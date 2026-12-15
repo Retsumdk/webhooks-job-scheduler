@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any
 
-from .backoff import BackoffPolicy, exponential_policy
+from .backoff import BackoffPolicy
 from .config import SchedulerConfig
-from .errors import JobValidationError
 from .models import Attempt, Job, Schedule, parse_schedule, utcnow
 from .sender import Sender
 from .store import JobStore
@@ -65,7 +65,9 @@ class SchedulerEngine:
         timeout: float | None = None,
         job_id: str | None = None,
     ) -> Job:
-        schedule = schedule_spec if isinstance(schedule_spec, Schedule) else parse_schedule(schedule_spec)
+        schedule = (
+            schedule_spec if isinstance(schedule_spec, Schedule) else parse_schedule(schedule_spec)
+        )
         job = Job(
             url=url,
             schedule=schedule,
@@ -135,11 +137,12 @@ class SchedulerEngine:
         # Record the final attempt's outcome on the job, then advance the
         # schedule. Intermediate retries remain in the delivery result.
         final_attempt = result.attempts[-1] if result.attempts else Attempt(number=1)
-        final_attempt.finish(
-            success=result.success,
-            status_code=result.status_code,
-            error=result.error,
-        ) if final_attempt.finished_at is None else None
+        if final_attempt.finished_at is None:
+            final_attempt.finish(
+                success=result.success,
+                status_code=result.status_code,
+                error=result.error,
+            )
         job.record_result(final_attempt, now)
         # keep full attempt history (including retries) alongside the summary
         job.attempts.extend(a for a in result.attempts if a is not final_attempt)
@@ -156,8 +159,11 @@ class SchedulerEngine:
         }
         logger.info(
             "job %s %s (status=%s attempts=%d next=%s)",
-            job.id, "succeeded" if result.success else "failed",
-            result.status_code, len(result.attempts), summary["next_run_at"],
+            job.id,
+            "succeeded" if result.success else "failed",
+            result.status_code,
+            len(result.attempts),
+            summary["next_run_at"],
         )
         return summary
 
@@ -190,8 +196,8 @@ class SchedulerEngine:
         while not self._stop_event.is_set():
             try:
                 self.run_due_jobs()
-            except Exception as exc:  # keep the loop alive on unexpected errors
-                logger.exception("scheduler loop error: %s", exc)
+            except Exception:  # keep the loop alive on unexpected errors
+                logger.exception("scheduler loop error")
             self._stop_event.wait(self.config.poll_interval)
 
     def stats(self) -> dict[str, Any]:
