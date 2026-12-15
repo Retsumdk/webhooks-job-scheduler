@@ -152,6 +152,14 @@ Keys:
 | `default_backoff_max`    | `60.0`                   | Backoff delay cap (seconds)               |
 | `default_backoff_jitter` | `0.1`                    | Randomised extra delay fraction (0..1)    |
 
+Keep the signing secret in the environment rather than in the file — `secret`
+is the one key that should never be committed:
+
+```bash
+export WEBHOOK_SCHEDULER_SECRET="$(openssl rand -hex 32)"
+webhooks-scheduler --config scheduler.yaml stats
+```
+
 ## Architecture
 
 ```
